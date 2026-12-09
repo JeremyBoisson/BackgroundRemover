@@ -505,4 +505,20 @@ EN = {
     "Qualité (BEN3)": "Quality (BEN3)",
     "Meilleurs contours et détails. Plus lent (environ 10 à 30 secondes par image sans carte graphique) et demande environ 4 Go de mémoire.":
         "Best edges and details. Slower (about 10 to 30 seconds per picture without a graphics card) and needs about 4 GB of memory.",
+    # --- v14 : aperçu rapide + qualité en arrière-plan
+    "Aperçu rapide": "Quick preview",
+    "Aperçu rapide affiché · qualité supérieure en cours": "Quick preview shown · higher quality in progress",
+    "L'analyse en qualité supérieure a échoué : l'aperçu rapide est conservé.":
+        "The higher-quality analysis failed: the quick preview is kept.",
+    "Qualité supérieure appliquée.": "Higher quality applied.",
+    "L'analyse en qualité supérieure n'est pas terminée.": "The higher-quality analysis isn't finished.",
+    "Attendre : l'enregistrement se fera tout seul dès qu'elle est finie.\nEnregistrer l'aperçu : enregistre tout de suite le résultat rapide affiché.":
+        "Wait: the file will be saved automatically as soon as it's done.\nSave the preview: saves the quick result shown right now.",
+    "Attendre": "Wait",
+    "Enregistrer l'aperçu": "Save the preview",
+    "Enregistrement dès que la qualité supérieure est prête…": "Saving as soon as the higher quality is ready…",
+    "Aperçu rapide affiché : vous pouvez déjà travailler. La qualité supérieure le remplacera automatiquement.":
+        "Quick preview shown: you can already work. The higher quality will replace it automatically.",
+    "Analyse…": "Analyzing…",
+    "Qualité supérieure en cours": "Higher quality in progress",
 }

@@ -111,6 +111,8 @@ class Item:
         self.prev_scale = 1.0
         self.raws = {}
         self.prev_raws = {}
+        self.refining = None    # modèle lent en cours d'analyse en arrière-plan (l'aperçu rapide est affiché)
+        self.removed = False
         self.brush = None       # retouches appliquées à toutes les images (float32 pleine taille, +1 / -1)
         self.brush_prev = None
         self.fbrush = {}        # retouches propres à une image d'un GIF : image -> carte
@@ -270,6 +272,98 @@ class Item:
 
 
 # ---------------------------------------------------------------------------
+def run_analysis(seg, frames, k, gpu, ai_time, say, stop):
+    """Analyse des images avec le modèle k et progression estimée.
+    Le calcul d'une image ne donne pas d'avancement intermédiaire : on l'estime d'après la durée mesurée les fois
+    précédentes (par modèle et par appareil) et on affiche le temps restant ; la barre ne dépasse jamais l'image en
+    cours. La première fois : compteur de secondes. say(texte, fraction 0-1 ou -1). Renvoie (raws, clé, s/image)."""
+    n = len(frames)
+    seg.use_gpu = gpu
+    t0 = time.time()
+    key_t = f"{k}|{'gpu' if gpu and E.gpu_available() else 'cpu'}"
+    per_img = ai_time.get(key_t)
+    state = {"done": 0, "stop": False}
+
+    def tick():
+        while not state["stop"]:
+            el = time.time() - t0
+            d = state["done"]
+            est = per_img or (el / d if d else None)
+            if est:
+                total = est * n
+                frac = max(min(el / total, (d + 0.97) / n, 0.99), d / n)
+                left = max(1, int(round(total - el)))
+                txt = tr("Analyse… encore ~{sec} s", sec=left) if left < 120 else \
+                    tr("Analyse… encore ~{m} min", m=int(round(left / 60)))
+            else:
+                frac = -1 if n == 1 else d / n
+                txt = tr("Analyse… {sec} s (première fois avec ce modèle : durée inconnue)", sec=int(el))
+            if n > 1:
+                txt += " · " + tr("image {i} / {n}", i=min(n, d + 1), n=n)
+            say(txt, frac, total - el if est else None)
+            time.sleep(0.25)
+
+    def prog(d, tot):
+        state["done"] = d
+    threading.Thread(target=tick, daemon=True).start()
+    try:
+        raws = seg.predict_many(frames, k, prog, stop)
+    finally:
+        state["stop"] = True
+    if raws is None:
+        return None, key_t, None
+    spent = (time.time() - t0) / max(1, n)
+    ai_time[key_t] = spent if not per_img else 0.6 * per_img + 0.4 * spent
+    return [r.astype(np.float16) for r in raws], key_t, spent
+
+
+class RefineWorker(QThread):
+    """Analyse avec un modèle lent (Qualité) en arrière-plan, pendant que l'aperçu rapide est affiché et qu'on
+    peut travailler. Son propre analyseur : il ne bloque pas les autres calculs."""
+    progress = Signal(object, str, float)
+    done = Signal(object, str, float)            # fichier, modèle, secondes par image
+
+    def __init__(self, ai_time):
+        super().__init__()
+        self.q = queue.Queue()
+        self.alive = True
+        self.seg = E.Segmenter()
+        self.ai_time = ai_time
+
+    def submit(self, item, k, gpu):
+        self.q.put((item, k, gpu))
+
+    def stop(self):
+        self.alive = False
+        self.q.put(None)
+
+    def run(self):
+        while True:
+            job = self.q.get()
+            if job is None or not self.alive:
+                return
+            item, k, gpu = job
+            if item.refining != k or item.removed or k in item.raws:
+                continue
+            try:
+                m = item.load()
+                frames = [np.ascontiguousarray(f[..., :3]) for f in m.frames]
+                raws, key_t, per = run_analysis(
+                    self.seg, frames, k, gpu, self.ai_time,
+                    lambda t, f, left: self.progress.emit(item, t, f),
+                    lambda: not self.alive or item.refining != k or item.removed)
+                if raws is not None and self.alive and item.refining == k:
+                    item.set_raws(k, raws)
+                    self.done.emit(item, k, per or 0.0)
+            except Exception:
+                traceback.print_exc()
+                if item.refining == k:
+                    item.refining = None
+                    self.done.emit(item, "", 0.0)
+            finally:
+                self.seg._sessions.clear()   # libère la mémoire (~4 Go) : les résultats sont gardés
+
+
 class Worker(QThread):
     progress = Signal(object, str, float)      # item (ou None), texte, fraction (-1 = indéterminé)
     result = Signal(object, int, list)
@@ -281,6 +375,7 @@ class Worker(QThread):
     embed_started = Signal(object, int)
     sam_download_done = Signal(bool, str)
     ai_time_changed = Signal(str, float)       # modèle|appareil, secondes par image
+    refine_request = Signal(object, str, bool)  # fichier, modèle lent, carte graphique
 
     def __init__(self, selector):
         super().__init__()
@@ -334,58 +429,35 @@ class Worker(QThread):
         if s["mode"] == "ai":
             k = s["model"]
             self._last_key = k
-            if k not in item.raws:
-                if not E.model_available(k):
+            pv = E.MODELS[k].get("preview")
+            if item.refining and item.refining != k:
+                item.refining = None          # on a changé de modèle : l'analyse lente en cours n'a plus d'intérêt
+            use, request = k, False
+            if k not in item.raws and pv and E.model_available(pv) and not s.get("no_preview"):
+                # modèle lent : aperçu rapide tout de suite, le modèle lent tourne ensuite en arrière-plan
+                use = pv
+                if item.refining != k:
+                    item.refining = k
+                    request = True
+            if use not in item.raws:
+                if not E.model_available(use):
                     raise RuntimeError(tr("Le modèle de détection n'est pas installé."))
-                self.seg.use_gpu = s["gpu"]
-                t0 = time.time()
                 frames = [np.ascontiguousarray(f[..., :3]) for f in m.frames]
-                # Progression : le calcul d'une image ne donne pas d'avancement intermédiaire. On l'estime donc
-                # d'après la durée mesurée les fois précédentes (par modèle et par appareil), et on affiche le
-                # temps écoulé ; la barre ne dépasse jamais l'image en cours.
-                key_t = f"{k}|{'gpu' if s['gpu'] and E.gpu_available() else 'cpu'}"
-                per_img = self.ai_time.get(key_t)            # secondes par image, ou None (première fois)
-                state = {"done": 0, "stop": False}
-
-                def tick():
-                    while not state["stop"]:
-                        el = time.time() - t0
-                        d = state["done"]
-                        est = per_img or (el / d if d else None)
-                        if est:
-                            total = est * n
-                            frac = min(el / total, (d + 0.97) / n, 0.99) if n else 0
-                            frac = max(frac, d / n)
-                            left = max(1, int(round(total - el)))
-                            txt = tr("Analyse… encore ~{sec} s", sec=left) if left < 120 else \
-                                tr("Analyse… encore ~{m} min", m=int(round(left / 60)))
-                        else:
-                            frac = -1 if n == 1 else d / n
-                            txt = tr("Analyse… {sec} s (première fois avec ce modèle : durée inconnue)",
-                                     sec=int(el))
-                        if n > 1:
-                            txt += " · " + tr("image {i} / {n}", i=min(n, d + 1), n=n)
-                        say(txt + " · " + self.device_label(), frac * 0.85 if frac >= 0 else -1)
-                        time.sleep(0.25)
-
-                def prog(d, tot):
-                    state["done"] = d
-                ticker = threading.Thread(target=tick, daemon=True)
-                ticker.start()
-                try:
-                    raws = self.seg.predict_many(frames, k, prog, lambda: self.cancel or item.gen != gen)
-                finally:
-                    state["stop"] = True
+                t0 = time.time()
+                pre = tr("Aperçu rapide") + " · " if use != k else ""
+                raws, key_t, _ = run_analysis(
+                    self.seg, frames, use, s["gpu"], self.ai_time,
+                    lambda t, f, left: say(pre + t + " · " + self.device_label(), f * 0.85 if f >= 0 else -1),
+                    lambda: self.cancel or item.gen != gen)
                 if raws is None:
                     self._check()
                     return
-                raws = [r.astype(np.float16) for r in raws]
-                spent = time.time() - t0
-                self.ai_time[key_t] = spent / n if not per_img else 0.6 * per_img + 0.4 * spent / n
                 self.ai_time_changed.emit(key_t, self.ai_time[key_t])
-                item.ai_stats = (n, spent, self.device_label())
-                item.set_raws(k, raws)
-            praws = item.prev_raws[k]
+                item.ai_stats = (n, time.time() - t0, self.device_label())
+                item.set_raws(use, raws)
+            if request:
+                self.refine_request.emit(item, k, bool(s["gpu"]))   # après l'aperçu : pas de concurrence
+            praws = item.prev_raws[use]
         else:
             praws = []
             for i, pf in enumerate(item.prev_frames):
@@ -859,6 +931,13 @@ class MainWindow(QMainWindow):
             self.worker.ai_time = {}
         self.worker.ai_time_changed.connect(
             lambda k, v: self.qs.setValue("ai_time", json.dumps(self.worker.ai_time)))
+        # analyse lente (Qualité) en arrière-plan pendant que l'aperçu rapide est affiché
+        self.refiner = RefineWorker(self.worker.ai_time)
+        self.worker.refine_request.connect(self.refiner.submit)
+        self.refiner.progress.connect(self.on_refine_progress)
+        self.refiner.done.connect(self.on_refine_done)
+        self.refiner.start()
+        self.pending_save = None
         E.remove_obsolete_models()
         self.worker.result.connect(self.on_result)
         self.worker.job_done.connect(self.on_job_done)
@@ -2139,6 +2218,9 @@ class MainWindow(QMainWindow):
             return
         row = self.items.index(self.cur)
         self.cur.gen += 1
+        self.cur.removed = True
+        self.cur.refining = None
+        self.viewer.refine_info = None
         del self.items[row]
         self.cur = None
         self.strip.blockSignals(True)
@@ -2172,6 +2254,7 @@ class MainWindow(QMainWindow):
         self.clear_obj_overlay()
         self.update_track_info()
         self.tracker.prewarm_item = None
+        self.viewer.refine_info = None
         self.set_kind(it.kind)
         self.viewer.set_media(it.before_q)
         self.viewer.max_fit = max(2.0, 1.0 / it.prev_scale)
@@ -2225,7 +2308,12 @@ class MainWindow(QMainWindow):
 
     def can_live(self, it):
         s = self.state[it.kind]["s"]
-        return it.prev_frames is not None and (s["mode"] == "color" or s["model"] in it.raws)
+        if it.prev_frames is None:
+            return False
+        if s["mode"] == "color" or s["model"] in it.raws:
+            return True
+        # modèle lent en cours en arrière-plan : on retouche l'aperçu rapide en direct
+        return it.refining == s["model"] and E.MODELS[s["model"]].get("preview") in it.raws
 
     def ensure_model(self):
         k = self.s["model"]
@@ -2303,7 +2391,10 @@ class MainWindow(QMainWindow):
             if first and not item.quiet:
                 self.set_status("")
             st = getattr(item, "ai_stats", None)
-            if st and not item.quiet and st[0] > 1:
+            if item.refining and not item.quiet:
+                self.set_status(tr("Aperçu rapide affiché : vous pouvez déjà travailler. La qualité supérieure le "
+                                   "remplacera automatiquement."))
+            elif st and not item.quiet and st[0] > 1:
                 msg = tr("{n} images analysées en {t} s ({dev}).", n=st[0], t=I.decimal(st[1]), dev=st[2])
                 if self.gpu_detected and not self.gpu_on:
                     msg += " " + tr("Astuce : activez la carte graphique (Paramètres > Performance) pour aller plus vite.")
@@ -2333,10 +2424,45 @@ class MainWindow(QMainWindow):
         if self.cur:
             self.cur.gen += 1
             self.cur.converting = False
+            self.cur.refining = None
+            self.viewer.refine_info = None
         self.viewer.busy = None
         self.viewer.update()
         self.set_status(tr("Annulé."))
         self.refresh_ui()
+
+    # ------------------------------------------------ qualité supérieure en arrière-plan
+    def on_refine_progress(self, item, text, frac):
+        if item is not self.cur or item.refining is None:
+            return
+        head = tr("Analyse…")
+        if text.startswith(head):
+            text = text[len(head):].strip()
+        self.viewer.refine_info = (tr("Qualité supérieure en cours") + " · " + text,
+                                   frac if frac >= 0 else -1)
+        self.viewer.update()
+
+    def on_refine_done(self, item, k, per):
+        self.qs.setValue("ai_time", json.dumps(self.worker.ai_time))
+        if item is self.cur:
+            self.viewer.refine_info = None
+            self.viewer.update()
+        if not k:
+            item.refining = None
+            if item is self.cur:
+                self.set_status(tr("L'analyse en qualité supérieure a échoué : l'aperçu rapide est conservé."))
+            return
+        item.refining = None
+        s = self.state[item.kind]["s"]
+        if s["mode"] == "ai" and s["model"] == k and not item.removed:
+            self.start_convert(item, quiet=True)
+            if item is self.cur:
+                self.set_status(tr("Qualité supérieure appliquée."))
+        if self.pending_save is not None:
+            all_items = self.pending_save
+            if not any(i.refining for i in self.items):
+                self.pending_save = None
+                self.save(all_items)      # passe après la mise à jour (même file de calcul)
 
     def on_download_done(self, model, ok, err):
         self.set_status(tr("Modèle installé.") if ok else "")
@@ -2399,7 +2525,8 @@ class MainWindow(QMainWindow):
     def _preview_raw(self, it, i):
         s = self.s
         if s["mode"] == "ai":
-            return E.temporal_smooth(it.prev_raws[s["model"]], i, s["temporal"])
+            k = s["model"] if s["model"] in it.prev_raws else E.MODELS[s["model"]].get("preview", s["model"])
+            return E.temporal_smooth(it.prev_raws[k], i, s["temporal"])
         n = len(it.prev_frames)
         if s["temporal"] > 0 and n >= 3:
             rr = [None] * n
@@ -3268,6 +3395,26 @@ class MainWindow(QMainWindow):
         if not self.items or self.cur is None:
             return
         items = list(self.items) if all_items else [self.cur]
+        preview_only = set()
+        if any(i.refining for i in items):
+            box = QMessageBox(self)
+            box.setWindowTitle(APP_NAME)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setText(tr("L'analyse en qualité supérieure n'est pas terminée."))
+            box.setInformativeText(tr("Attendre : l'enregistrement se fera tout seul dès qu'elle est finie.\n"
+                                      "Enregistrer l'aperçu : enregistre tout de suite le résultat rapide affiché."))
+            b_wait = box.addButton(tr("Attendre"), QMessageBox.ButtonRole.AcceptRole)
+            b_prev = box.addButton(tr("Enregistrer l'aperçu"), QMessageBox.ButtonRole.ActionRole)
+            box.addButton(tr("Annuler"), QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(b_wait)
+            box.exec()
+            if box.clickedButton() is b_wait:
+                self.pending_save = all_items
+                self.set_status(tr("Enregistrement dès que la qualité supérieure est prête…"))
+                return
+            if box.clickedButton() is not b_prev:
+                return
+            preview_only = {i.kind for i in items if i.refining}
         for kind in {i.kind for i in items}:
             s = self.state[kind]["s"]
             if s["mode"] == "ai" and any(s["model"] not in i.raws for i in items if i.kind == kind):
@@ -3279,6 +3426,10 @@ class MainWindow(QMainWindow):
                     if not ok:
                         return
         cfg = {k: (dict(self.state[k]["s"], gpu=self.gpu_on), dict(self.state[k]["eo"])) for k in KINDS}
+        for k in preview_only:
+            pv = E.MODELS[cfg[k][0]["model"]].get("preview")
+            if pv:
+                cfg[k][0]["model"] = pv
         common = {"gpu": self.gpu_on, "folder": self.save_folder, "suffix": I.suffix()}
         self.set_status(tr("Enregistrement…"), 0)
         self.worker.submit(("export", items, cfg, common))
@@ -3319,6 +3470,8 @@ class MainWindow(QMainWindow):
         self.hover.stop()
         if hasattr(self, "tracker"):
             self.tracker.stop()
+        if hasattr(self, "refiner"):
+            self.refiner.stop()
         self.hide()
         super().closeEvent(ev)
         # Les calculs d'IA en cours (analyse, suivi) ne peuvent pas être interrompus proprement :

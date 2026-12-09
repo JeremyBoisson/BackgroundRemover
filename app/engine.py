@@ -94,7 +94,7 @@ MODELS = {
                     size=1024, mean=_IMAGENET[0], std=_IMAGENET[1], sigmoid=False, normalize=False, mb=414,
                     hint="Meilleurs contours et détails. Plus lent (environ 10 à 30 secondes par image "
                          "sans carte graphique) et demande environ 4 Go de mémoire.",
-                    ram_gb=4.5),
+                    ram_gb=4.5, preview="balanced"),
 }
 # anciens modèles remplacés : supprimés du dossier des modèles téléchargés
 OBSOLETE_MODELS = ("BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",)
@@ -167,7 +167,25 @@ class Segmenter:
 
     def predict_many(self, frames, key, progress=None, stop=None):
         """Analyse une liste d'images (RGB uint8). progress(fait, total) ; stop() -> True pour interrompre.
-        Sur le processeur, plusieurs images sont analysées en parallèle (plus rapide qu'une seule à la fois)."""
+        Sur le processeur, plusieurs images sont analysées en parallèle (plus rapide qu'une seule à la fois).
+        Les images identiques à la précédente (fréquentes dans les GIF) ne sont analysées qu'une fois."""
+        same = [False] + [frames[i].shape == frames[i - 1].shape and
+                          float(np.abs(frames[i].astype(np.int16) - frames[i - 1].astype(np.int16)).mean()) < 0.5
+                          for i in range(1, len(frames))]
+        if any(same):
+            uniq = [i for i, d in enumerate(same) if not d]
+            total = len(frames)
+            sub = self.predict_many([frames[i] for i in uniq], key,
+                                    (lambda d, t: progress(min(total, round(d * total / t)), total)) if progress else None,
+                                    stop)
+            if sub is None:
+                return None
+            out, j = [], -1
+            for d in same:
+                if not d:
+                    j += 1
+                out.append(sub[j])
+            return out
         n = len(frames)
         workers = min(self.parallel_workers(key), n)
         if workers <= 1:

@@ -589,6 +589,7 @@ class Viewer(QWidget):
         self.notice = ""
         self.notice_progress = None  # None : simple message ; 0-1 : barre ; -1 : barre en attente (défilante)
         self.track_info = None       # (texte, fraction) : suivi d'éléments en cours, affiché en haut de la vue
+        self.refine_info = None      # (texte, fraction) : qualité supérieure en cours, affichée en haut de la vue
         self.mouse = None
         self._drag = None
         self._split_drag = False
@@ -909,16 +910,16 @@ class Viewer(QWidget):
         p.setPen(t.text)
         p.drawText(chip.adjusted(26, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter, txt)
 
-    def _paint_track_pill(self, p, pane):
-        """Pastille en haut de la vue pendant le suivi d'éléments (n'empêche pas de continuer à travailler)."""
+    def _paint_track_pill(self, p, pane, info=None, dy=0):
+        """Pastille en haut de la vue pendant un calcul en arrière-plan (n'empêche pas de continuer à travailler)."""
         t = T.current
-        text, frac = self.track_info
+        text, frac = info or self.track_info
         f = QFont(self.font())
         f.setPointSizeF(9.5)
         p.setFont(f)
         fm = QFontMetrics(f)
-        w = min(pane.width() - 24, fm.horizontalAdvance(text) + 36)
-        box = QRectF(pane.center().x() - w / 2, pane.top() + 44, w, 40)
+        w = min(pane.width() - 24, int(fm.horizontalAdvance(text) * 1.08) + 48)
+        box = QRectF(pane.center().x() - w / 2, pane.top() + 44 + dy, w, 40)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(0, 0, 0, 50))
         p.drawRoundedRect(box.translated(0, 2), 9, 9)
@@ -934,12 +935,24 @@ class Viewer(QWidget):
         p.setBrush(t.border)
         p.drawRoundedRect(bar, 2, 2)
         p.setBrush(t.accent)
-        p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(4.0, bar.width() * min(1.0, max(0.0, frac))), 4), 2, 2)
+        if frac < 0:
+            import time as _time
+            ph = (_time.time() % 1.6) / 1.6
+            seg = bar.width() * 0.3
+            x = bar.left() + (bar.width() - seg) * (ph * 2 if ph < 0.5 else 2 - ph * 2)
+            p.drawRoundedRect(QRectF(x, bar.top(), seg, 4), 2, 2)
+        else:
+            p.drawRoundedRect(QRectF(bar.left(), bar.top(), max(4.0, bar.width() * min(1.0, frac)), 4), 2, 2)
 
     def _paint_overlays(self, p, pane, ir):
         t = T.current
-        if self.track_info and not self.busy:
-            self._paint_track_pill(p, pane)
+        if not self.busy:
+            dy = 0
+            if self.refine_info:
+                self._paint_track_pill(p, pane, self.refine_info)
+                dy = 48
+            if self.track_info:
+                self._paint_track_pill(p, pane, self.track_info, dy)
         if self.busy:
             text, frac = self.busy
             p.fillRect(pane, QColor(0, 0, 0, 90))
