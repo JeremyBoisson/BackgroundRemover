@@ -119,6 +119,12 @@ DETECTION
       Balanced   : recommended.
       Quality    : best edges and details (BEN3). Slower: about 10 to 30 s
                    per picture without a graphics card; about 4 GB of memory.
+                   To avoid waiting, a quick preview (Balanced) is shown
+                   within seconds, and the Quality result replaces it by
+                   itself when ready (a small card at the top shows the time
+                   left). You can keep working meanwhile: settings, touch-ups.
+                   Saving before it's done asks whether to wait (the file is
+                   then saved automatically) or to save the preview.
     Extra models are downloaded once, when you first pick them.
   - Solid color: for logos / visuals on a white or colored background.
     "Automatic background color" is on by default (color read from the edges).
@@ -127,7 +133,8 @@ DETECTION
 
 SPEED
   Each image (or each frame of a GIF) is analyzed once, when you click
-  Convert; changing settings afterwards is instant. While it runs, a bar
+  Convert; changing settings afterwards is instant. Frames identical to the
+  previous one (common in GIFs) are only analyzed once. While it runs, a bar
   shows the progress and the estimated time left (based on the previous
   analyses with the same model; the very first time, a seconds counter).
   - With a compatible graphics card (most recent PCs), the analysis runs on
