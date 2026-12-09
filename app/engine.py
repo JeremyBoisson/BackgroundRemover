@@ -87,12 +87,27 @@ MODELS = {
     "balanced": dict(label="Équilibré (ISNet)", file="isnet-general-use.onnx", size=1024,
                      mean=(0.5, 0.5, 0.5), std=(1.0, 1.0, 1.0), sigmoid=False, mb=170,
                      hint="Bon compromis vitesse / qualité. Recommandé par défaut."),
-    "quality": dict(label="Qualité (BiRefNet lite)", file="BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",
-                    size=1024, mean=_IMAGENET[0], std=_IMAGENET[1], sigmoid=True, mb=215,
-                    hint="Meilleurs détails (cheveux, objets fins). Plus lent, et demande "
-                         "beaucoup de mémoire (environ 10 Go de RAM sans carte graphique).",
-                    ram_gb=12),
+    # BEN3 (Prama LLC, licence MIT + licence DINOv3) : remplace BiRefNet lite, dont le fichier ONNX demandait
+    # plus de 7 Go de mémoire (le PC se mettait à utiliser le disque à la place : extrêmement lent).
+    # BEN3 : ~4 Go, et de meilleurs résultats sur les illustrations.
+    "quality": dict(label="Qualité (BEN3)", file="ben3.onnx",
+                    size=1024, mean=_IMAGENET[0], std=_IMAGENET[1], sigmoid=False, normalize=False, mb=414,
+                    hint="Meilleurs contours et détails. Plus lent (environ 10 à 30 secondes par image "
+                         "sans carte graphique) et demande environ 4 Go de mémoire.",
+                    ram_gb=4.5),
 }
+# anciens modèles remplacés : supprimés du dossier des modèles téléchargés
+OBSOLETE_MODELS = ("BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",)
+
+
+def remove_obsolete_models():
+    for f in OBSOLETE_MODELS:
+        p = os.path.join(models_dir(), f)
+        try:
+            if os.path.isfile(p):
+                os.remove(p)
+        except OSError:
+            pass
 DEFAULT_MODEL = "balanced"
 
 
@@ -142,11 +157,13 @@ class Segmenter:
 
     def parallel_workers(self, key):
         """Nombre d'images analysées en même temps sur le processeur (~1 Go de mémoire chacune)."""
-        if self.use_gpu or MODELS[key].get("ram_gb"):
+        if self.use_gpu:
             return 1
         cores = os.cpu_count() or 2
         n = cores if cores <= 4 else cores // 2
-        return max(1, min(4, n, int((total_ram_gb() - 4) // 1.5)))
+        per = MODELS[key].get("ram_gb", 1.5)
+        cap = 2 if MODELS[key].get("ram_gb") else 4      # gros modèle : il occupe déjà bien tous les cœurs
+        return max(1, min(cap, n, int((total_ram_gb() - 4) // per)))
 
     def predict_many(self, frames, key, progress=None, stop=None):
         """Analyse une liste d'images (RGB uint8). progress(fait, total) ; stop() -> True pour interrompre.
@@ -268,8 +285,9 @@ class Segmenter:
         p = out[0, 0].astype(np.float32)
         if m["sigmoid"]:
             p = 1.0 / (1.0 + np.exp(-p))
-        mi, ma = float(p.min()), float(p.max())
-        p = (p - mi) / max(ma - mi, 1e-6)
+        if m.get("normalize", True):
+            mi, ma = float(p.min()), float(p.max())
+            p = (p - mi) / max(ma - mi, 1e-6)
         p = cv2.resize(p, (w, h), interpolation=cv2.INTER_CUBIC)
         return np.clip(p, 0, 1).astype(np.float32)
 

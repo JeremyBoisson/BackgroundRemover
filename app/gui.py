@@ -280,9 +280,11 @@ class Worker(QThread):
     embed_ready = Signal(object, int)
     embed_started = Signal(object, int)
     sam_download_done = Signal(bool, str)
+    ai_time_changed = Signal(str, float)       # modèle|appareil, secondes par image
 
     def __init__(self, selector):
         super().__init__()
+        self.ai_time = {}
         self.q = queue.Queue()
         self.seg = E.Segmenter()
         self.selector = selector
@@ -334,21 +336,54 @@ class Worker(QThread):
             self._last_key = k
             if k not in item.raws:
                 if not E.model_available(k):
-                    raise RuntimeError(tr("Le modèle IA n'est pas installé."))
+                    raise RuntimeError(tr("Le modèle de détection n'est pas installé."))
                 self.seg.use_gpu = s["gpu"]
                 t0 = time.time()
                 frames = [np.ascontiguousarray(f[..., :3]) for f in m.frames]
-                say(tr("Analyse IA…"), 0)
+                # Progression : le calcul d'une image ne donne pas d'avancement intermédiaire. On l'estime donc
+                # d'après la durée mesurée les fois précédentes (par modèle et par appareil), et on affiche le
+                # temps écoulé ; la barre ne dépasse jamais l'image en cours.
+                key_t = f"{k}|{'gpu' if s['gpu'] and E.gpu_available() else 'cpu'}"
+                per_img = self.ai_time.get(key_t)            # secondes par image, ou None (première fois)
+                state = {"done": 0, "stop": False}
+
+                def tick():
+                    while not state["stop"]:
+                        el = time.time() - t0
+                        d = state["done"]
+                        est = per_img or (el / d if d else None)
+                        if est:
+                            total = est * n
+                            frac = min(el / total, (d + 0.97) / n, 0.99) if n else 0
+                            frac = max(frac, d / n)
+                            left = max(1, int(round(total - el)))
+                            txt = tr("Analyse… encore ~{sec} s", sec=left) if left < 120 else \
+                                tr("Analyse… encore ~{m} min", m=int(round(left / 60)))
+                        else:
+                            frac = -1 if n == 1 else d / n
+                            txt = tr("Analyse… {sec} s (première fois avec ce modèle : durée inconnue)",
+                                     sec=int(el))
+                        if n > 1:
+                            txt += " · " + tr("image {i} / {n}", i=min(n, d + 1), n=n)
+                        say(txt + " · " + self.device_label(), frac * 0.85 if frac >= 0 else -1)
+                        time.sleep(0.25)
 
                 def prog(d, tot):
-                    if n > 1:
-                        say(tr("Analyse IA… image {i} / {n}", i=min(tot, d + 1), n=tot) + " · " + self.device_label(), d / tot * 0.85)
-                raws = self.seg.predict_many(frames, k, prog, lambda: self.cancel or item.gen != gen)
+                    state["done"] = d
+                ticker = threading.Thread(target=tick, daemon=True)
+                ticker.start()
+                try:
+                    raws = self.seg.predict_many(frames, k, prog, lambda: self.cancel or item.gen != gen)
+                finally:
+                    state["stop"] = True
                 if raws is None:
                     self._check()
                     return
                 raws = [r.astype(np.float16) for r in raws]
-                item.ai_stats = (n, time.time() - t0, self.device_label())
+                spent = time.time() - t0
+                self.ai_time[key_t] = spent / n if not per_img else 0.6 * per_img + 0.4 * spent / n
+                self.ai_time_changed.emit(key_t, self.ai_time[key_t])
+                item.ai_stats = (n, spent, self.device_label())
                 item.set_raws(k, raws)
             praws = item.prev_raws[k]
         else:
@@ -404,7 +439,7 @@ class Worker(QThread):
     def _download(self, model):
         try:
             E.download_model(model, lambda d, t: self.progress.emit(
-                None, tr("Téléchargement du modèle IA… {d} / {t} Mo", d=d // 2 ** 20, t=max(t, 1) // 2 ** 20),
+                None, tr("Téléchargement du modèle… {d} / {t} Mo", d=d // 2 ** 20, t=max(t, 1) // 2 ** 20),
                 d / max(t, 1)), lambda: self.cancel)
             self.download_done.emit(model, True, "")
         except Exception as e:
@@ -430,7 +465,7 @@ class Worker(QThread):
                         self.seg.use_gpu = common["gpu"]
                         raws = self.seg.predict_many(
                             [np.ascontiguousarray(f[..., :3]) for f in m.frames], s["model"],
-                            lambda d, tot: say(tr("Analyse IA"), d), lambda: self.cancel)
+                            lambda d, tot: say(tr("Analyse"), d), lambda: self.cancel)
                         if raws is None:
                             raise InterruptedError()
                         raws = [r.astype(np.float16) for r in raws]
@@ -818,6 +853,13 @@ class MainWindow(QMainWindow):
         self.embed_timer = QTimer(self, interval=60, timeout=self.update_embed_progress)
         self.worker.sam_download_done.connect(self.on_sam_download_done)
         self.worker.progress.connect(self.on_progress)
+        try:
+            self.worker.ai_time = json.loads(self.qs.value("ai_time", "") or "{}")
+        except Exception:
+            self.worker.ai_time = {}
+        self.worker.ai_time_changed.connect(
+            lambda k, v: self.qs.setValue("ai_time", json.dumps(self.worker.ai_time)))
+        E.remove_obsolete_models()
         self.worker.result.connect(self.on_result)
         self.worker.job_done.connect(self.on_job_done)
         self.worker.download_done.connect(self.on_download_done)
@@ -1318,8 +1360,8 @@ class MainWindow(QMainWindow):
 
         # --- détection
         section(tr("Détection"))
-        self.mode_seg = Segmented([tr("IA (sujet)"), tr("Couleur unie")])
-        self.mode_seg.setToolTip(tr("IA : trouve le sujet automatiquement.\n"
+        self.mode_seg = Segmented([tr("Sujet (auto)"), tr("Couleur unie")])
+        self.mode_seg.setToolTip(tr("Sujet (auto) : trouve le sujet automatiquement.\n"
                                     "Couleur unie : enlève un fond d'une seule couleur (logos, visuels sur fond blanc...)."))
         self.mode_seg.changed.connect(lambda i: self.on_param("s", "mode", "ai" if i == 0 else "color"))
         mw = QWidget()
@@ -1332,7 +1374,7 @@ class MainWindow(QMainWindow):
         av = QVBoxLayout(self.ai_box)
         av.setContentsMargins(0, 0, 0, 0)
         av.setSpacing(2)
-        hr = HeaderRow(tr("Modèle IA"))
+        hr = HeaderRow(tr("Modèle de détection"))
         hr.reset.connect(lambda: self.reset_param("s", "model"))
         self.rows[("s", "model")] = hr
         av.addWidget(hr)
@@ -1388,7 +1430,7 @@ class MainWindow(QMainWindow):
 
         section(tr("Contour"))
         self.recover_row = toggle("s", "recover", tr("Récupérer les détails proches du fond"),
-                                  tr("Garde les parties dont l'IA doute (ex. une arme fine sur un fond de couleur "
+                                  tr("Garde les parties dont la détection doute (ex. une arme fine sur un fond de couleur "
                                      "proche)\nquand leur couleur se détache du fond autour et qu'elles touchent le sujet."))
         v.addWidget(self.recover_row)
         v.addWidget(slider("s", "threshold", tr("Seuil de détection"), 0, 100, suffix=" %",
@@ -2200,7 +2242,7 @@ class MainWindow(QMainWindow):
         if E.model_available(k):
             return True
         info = E.MODELS[k]
-        r = QMessageBox.question(self, APP_NAME, tr("Le modèle IA « {label} » doit être téléchargé une seule fois (environ "
+        r = QMessageBox.question(self, APP_NAME, tr("Le modèle « {label} » doit être téléchargé une seule fois (environ "
                                                     "{mb} Mo).\n\nLe télécharger maintenant ?",
                                                     label=tr(info["label"]), mb=info["mb"]))
         if r != QMessageBox.StandardButton.Yes:
@@ -2236,14 +2278,14 @@ class MainWindow(QMainWindow):
             self.set_status(text, frac)
             c = self.cur
             if c is not None and c.converting and not c.quiet and \
-                    text.startswith(tr("Téléchargement du modèle IA… {d} / {t} Mo").split("…")[0]):
+                    text.startswith(tr("Téléchargement du modèle… {d} / {t} Mo").split("…")[0]):
                 self.viewer.busy = (text, frac)
                 self.viewer.update()
             return
         if item is self.cur and item.converting and not item.quiet:
             self.viewer.busy = (text, frac)
             self.viewer.update()
-            self.b_convert.setText(tr("Annuler  ({p} %)", p=int(frac * 100)))
+            self.b_convert.setText(tr("Annuler  ({p} %)", p=int(frac * 100)) if frac >= 0 else tr("Annuler"))
 
     def on_result(self, item, gen, outs):
         if gen != item.gen:
@@ -2297,7 +2339,7 @@ class MainWindow(QMainWindow):
         self.refresh_ui()
 
     def on_download_done(self, model, ok, err):
-        self.set_status(tr("Modèle IA installé.") if ok else "")
+        self.set_status(tr("Modèle installé.") if ok else "")
         if not ok:
             if self.cur:
                 self.cur.gen += 1
@@ -2633,7 +2675,7 @@ class MainWindow(QMainWindow):
             return
         if not E.sam_available():
             r = QMessageBox.question(self, APP_NAME, tr(
-                "La sélection d'objets utilise un modèle IA à télécharger une seule fois (environ {mb} Mo).\n\n"
+                "La sélection d'objets utilise un modèle à télécharger une seule fois (environ {mb} Mo).\n\n"
                 "Le télécharger maintenant ?", mb=E.sam_mb()))
             if r != QMessageBox.StandardButton.Yes:
                 self.on_tool("object", False)

@@ -947,13 +947,14 @@ class Viewer(QWidget):
             f.setPointSizeF(10.5)
             p.setFont(f)
             fm = QFontMetrics(f)
-            w = max(240, fm.horizontalAdvance(text) + 48)
+            w = min(max(240, fm.horizontalAdvance(text) + 48), pane.width() - 24)
             box = QRectF(pane.center().x() - w / 2, pane.center().y() - 40, w, 80)
             p.setPen(QPen(t.border, 1))
             p.setBrush(t.surface)
             p.drawRoundedRect(box, 8, 8)
             p.setPen(t.text)
-            p.drawText(QRectF(box.left(), box.top() + 12, box.width(), 26), Qt.AlignmentFlag.AlignCenter, text)
+            p.drawText(QRectF(box.left() + 12, box.top() + 12, box.width() - 24, 26), Qt.AlignmentFlag.AlignCenter,
+                       fm.elidedText(text, Qt.TextElideMode.ElideRight, int(box.width() - 24)))
             bar = QRectF(box.left() + 24, box.bottom() - 26, box.width() - 48, 4)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(t.border)
@@ -961,6 +962,13 @@ class Viewer(QWidget):
             p.setBrush(t.accent)
             if frac >= 0:
                 p.drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * min(1, frac), 4), 2, 2)
+            else:
+                # durée inconnue : un segment qui va et vient (redessiné à chaque message de progression)
+                import time as _time
+                ph = (_time.time() % 1.6) / 1.6
+                seg = bar.width() * 0.3
+                x = bar.left() + (bar.width() - seg) * (ph * 2 if ph < 0.5 else 2 - ph * 2)
+                p.drawRoundedRect(QRectF(x, bar.top(), seg, 4), 2, 2)
         elif self.notice and self.notice_progress is not None:
             self._paint_progress_card(p, pane)
         elif self.notice:

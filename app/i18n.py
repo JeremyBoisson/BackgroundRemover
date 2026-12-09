@@ -485,4 +485,24 @@ EN = {
     "La mise à jour est prête. BackgroundRemover va se fermer pendant l'installation (environ une minute), puis se rouvrir.\n\nInstaller maintenant ?":
         "The update is ready. BackgroundRemover will close during the installation (about a minute), then reopen.\n\nInstall now?",
     "Impossible de lancer l'installation :\n{err}": "Couldn't start the installation:\n{err}",
+    # --- v13 : textes sans « IA »
+    'Sujet (auto)': 'Subject (auto)',
+    "Sujet (auto) : trouve le sujet automatiquement.\nCouleur unie : enlève un fond d'une seule couleur (logos, visuels sur fond blanc...).": 'Subject (auto): finds the subject automatically.\nSolid color: removes a single-color background (logos, visuals on white...).',
+    'Modèle de détection': 'Detection model',
+    "Accélère l'analyse des images (DirectML). En cas de souci, le processeur prend le relais.": 'Speeds up image analysis (DirectML). If anything goes wrong, the processor takes over.',
+    'Le modèle « {label} » doit être téléchargé une seule fois (environ {mb} Mo).\n\nLe télécharger maintenant ?': 'The “{label}” model needs to be downloaded once (about {mb} MB).\n\nDownload it now?',
+    'Modèle installé.': 'Model installed.',
+    "Le modèle de détection n'est pas installé.": "The detection model isn't installed.",
+    'Analyse': 'Analysis',
+    'Téléchargement du modèle… {d} / {t} Mo': 'Downloading the model… {d} / {t} MB',
+    "La sélection d'objets utilise un modèle à télécharger une seule fois (environ {mb} Mo).\n\nLe télécharger maintenant ?": 'Object selection uses a model that needs to be downloaded once (about {mb} MB).\n\nDownload it now?',
+    "Garde les parties dont la détection doute (ex. une arme fine sur un fond de couleur proche)\nquand leur couleur se détache du fond autour et qu'elles touchent le sujet.": 'Keeps parts the detection is unsure about (e.g. a thin weapon on a similar-colored background)\nwhen their color stands out from the surrounding background and they touch the subject.',
+    "image {i} / {n}": "frame {i} / {n}",
+    "Analyse… encore ~{m} min": "Analyzing… about {m} min left",
+    "Analyse… encore ~{sec} s": "Analyzing… about {sec} s left",
+    "Analyse… {sec} s (première fois avec ce modèle : durée inconnue)":
+        "Analyzing… {sec} s (first time with this model: duration unknown)",
+    "Qualité (BEN3)": "Quality (BEN3)",
+    "Meilleurs contours et détails. Plus lent (environ 10 à 30 secondes par image sans carte graphique) et demande environ 4 Go de mémoire.":
+        "Best edges and details. Slower (about 10 to 30 seconds per picture without a graphics card) and needs about 4 GB of memory.",
 }
