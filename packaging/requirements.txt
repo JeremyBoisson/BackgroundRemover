@@ -1,0 +1,9 @@
+# Bibliothèques de l'application (versions récentes compatibles Python 3.12)
+PySide6-Essentials>=6.7,<7
+numpy>=1.26,<3
+pillow>=10
+opencv-python-headless>=4.9
+imageio-ffmpeg>=0.5
+onnxruntime-directml>=1.18
+# Fabrication de l'application .exe
+pyinstaller>=6.6
