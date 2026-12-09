@@ -6,13 +6,13 @@ INSTALL
   page of the project on GitHub). No administrator rights needed: it installs
   for the current Windows user, with a Start menu shortcut (and a Desktop
   shortcut if you tick it). Nothing is downloaded during the installation:
-  everything, the default AI models included, is in the Setup file.
+  everything, the default detection models included, is in the Setup file.
   Windows may show "Windows protected your PC" the first time (the installer
   isn't signed with a paid certificate): click "More info", then "Run anyway".
   To remove it: Windows Settings > Apps > Installed apps > BackgroundRemover >
   Uninstall.
   If an older version was installed with Installer.bat, the Setup replaces it
-  (the AI models already downloaded are kept).
+  (the models already downloaded are kept).
   The full list of what gets installed, and why, is at the end of this file.
 
 UPDATES
@@ -48,7 +48,7 @@ TOUCH-UP (once the image is converted)
   - Object selection (dashed-square icon): hover over an element of the
     picture, it lights up in red (like Photoshop's object selection). Click
     to erase it, in either view. Hold Shift: the highlight turns green, and
-    clicking brings the element back (e.g. a piece the AI removed by mistake).
+    clicking brings the element back (e.g. a piece removed by mistake).
     When an element is brought back, its edges are computed from how much
     they differ from the background around them, so no border of the old
     background comes back with it.
@@ -75,7 +75,7 @@ TOUCH-UP (once the image is converted)
     card at the top of the view shows the progress, and you can keep working.
     When you pick Track, the frames are analyzed in advance (a card shows
     "Preparing tracking"), so the tracking itself is quick.
-    The element is only touched up where the AI is sure it is the same
+    The element is only touched up where the app is sure it is the same
     element. Frames where it is hidden or looks too different (e.g. a very
     fast move or a turn) are left as they are, and the status line lists
     them: fix those in "This frame" mode. One Ctrl+Z undoes the element on
@@ -89,7 +89,7 @@ TOUCH-UP (once the image is converted)
 SETTINGS (gear button, top right)
   Appearance : Light, Dark or Same as Windows (default).
   Language   : Same as Windows (default), English or Français.
-  Performance: use the graphics card for the AI (if anything goes wrong, the
+  Performance: use the graphics card for the analysis (if anything goes wrong, the
                processor takes over automatically).
                Object selection: Fast (default, about 1-2 s per picture) or
                Precise (slightly finer on small details, 5 to 10 times
@@ -114,10 +114,11 @@ SLIDERS
   it first (it gets highlighted), then click elsewhere or press Esc when done.
 
 DETECTION
-  - AI: finds the subject automatically (people, objects, animals...).
+  - Subject (auto): finds the subject automatically (people, objects, animals...).
       Ultra-fast : very fast, rough edges (long GIFs).
       Balanced   : recommended.
-      Quality    : finest details (hair), slower and needs a lot of memory.
+      Quality    : best edges and details (BEN3). Slower: about 10 to 30 s
+                   per picture without a graphics card; about 4 GB of memory.
     Extra models are downloaded once, when you first pick them.
   - Solid color: for logos / visuals on a white or colored background.
     "Automatic background color" is on by default (color read from the edges).
@@ -125,8 +126,10 @@ DETECTION
     (a magnifier shows the pixels under the cursor before you click).
 
 SPEED
-  The AI analyzes each image (or each frame of a GIF) once, when you click
-  Convert; changing settings afterwards is instant.
+  Each image (or each frame of a GIF) is analyzed once, when you click
+  Convert; changing settings afterwards is instant. While it runs, a bar
+  shows the progress and the estimated time left (based on the previous
+  analyses with the same model; the very first time, a seconds counter).
   - With a compatible graphics card (most recent PCs), the analysis runs on
     it: Settings > Performance (turned on automatically when one is found).
   - Without one, several frames of a GIF are analyzed at the same time on the
@@ -142,7 +145,7 @@ FRAMES (GIFs)
 
 USEFUL SETTINGS
   Recover details close to the background (on by default): keeps parts the
-  AI is unsure about, e.g. a thin weapon on a background of similar color,
+  detection is unsure about, e.g. a thin weapon on a background of similar color,
   when their color stands out from the background around them and they
   touch the subject.
   Detection threshold     : higher = removes more.
@@ -194,11 +197,11 @@ WHAT GETS INSTALLED, AND WHY
       every frame of an animation.
     - OpenCV (headless): image processing: resizing, edges, solid-color
       detection, specks and holes, brushes, motion tracking.
-    - onnxruntime-directml: runs the AI models, on the processor and, through
+    - onnxruntime-directml: runs the detection models, on the processor and, through
       Microsoft DirectML, on any recent graphics card.
     - imageio-ffmpeg: contains ffmpeg.exe, only used to export WebM and MOV
       videos with transparency.
-  _internal\models\  (AI models shipped with the program)
+  _internal\models\  (detection models shipped with the program)
     - isnet-general-use.onnx (170 MB): "Balanced" background removal (default),
       from the open-source rembg project.
     - mobilesam-encoder.onnx (27 MB) + mobilesam-decoder-quant.onnx (5 MB):
@@ -209,7 +212,9 @@ WHAT GETS INSTALLED, AND WHY
 
   models\  (only if you use them; downloaded the first time you pick them)
     - u2netp.onnx (4 MB): "Ultra-fast" model.
-    - BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx (214 MB): "Quality" model.
+    - ben3.onnx (414 MB): "Quality" model, BEN3 by Prama LLC (MIT license; its
+      weights include Meta's DINOv3 encoder, under the DINOv3 license), from
+      the rembg project.
     - vit_b-encoder-quant.onnx (95 MB) + vit_b-decoder-quant.onnx (8 MB):
       "Segment Anything", only for the "Precise" object selection.
   pasted\
